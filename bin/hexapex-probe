@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11163 | somacomarchy.hexapex | SoMaCoSF
+"""somacomarchy.hexapex probe: print ONE JSON status object.
+
+Everything is read from a real surface at probe time:
+  - content: the canonical contract in this tree (sha256, element
+    count, the rex gloss as the update-loop canary, and the full
+    records — the panel renders exactly what the probe carries).
+  - standup: the latest SOM-DOC-11143 statement, verbatim, or
+    null with a reason. A first-ever probe fires the launch
+    statement (the standard's launch trigger).
+  - settings: bin/hexapex-state's persisted state.
+  - update: the last update verdict line, if one exists.
+
+Exit code is always 0; failures are fields in the JSON.
+"""
+
+import importlib.util
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hexapex_common as hc  # noqa: E402
+
+
+def _load_verb(name):
+    from importlib.machinery import SourceFileLoader
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    loader = SourceFileLoader(name.replace("-", "_"), path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+hs = _load_verb("hexapex-state")
+hstand = _load_verb("hexapex-standup")
+
+
+def main():
+    out = {"plugin": "somacomarchy.hexapex"}
+    try:
+        with open(os.path.join(hc.PLUGIN_DIR, "manifest.json")) as fh:
+            out["version"] = json.load(fh).get("version")
+    except Exception:
+        out["version"] = None
+
+    try:
+        data, _raw = hc.load_content()
+        facts = hc.content_facts()
+        problems = hc.validate(data)
+        out["content"] = dict(facts)
+        out["content"]["valid"] = not problems
+        out["content"]["problems"] = problems
+        out["content"]["data"] = data
+    except Exception as exc:
+        out["content"] = {"error": f"contract unreadable: {exc}"}
+
+    stmt = hstand.latest()
+    if stmt is None:
+        try:
+            stmt = hstand.fire("launch")
+        except Exception as exc:
+            out["standup"] = None
+            out["standupReason"] = f"launch standup failed: {exc}"
+    if stmt is not None:
+        out["standup"] = stmt
+
+    try:
+        out["settings"] = hs.load()
+    except Exception:
+        out["settings"] = dict(hs.DEFAULTS)
+
+    out["self"] = {"stateDir": hc.STATE_DIR,
+                   "pluginDir": hc.PLUGIN_DIR}
+    print(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

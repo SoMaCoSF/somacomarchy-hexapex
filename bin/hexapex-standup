@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11163 | somacomarchy.hexapex | SoMaCoSF
+"""somacomarchy.hexapex standup, per the fleet standup standard
+(SOM-DOC-11143, schema somacomarchy.standup/1).
+
+Elements checked: content (the contract file's sha256), elements
+(the contract's element count), version (this manifest's version).
+The statement lands three ways: standup.json + standup-log.jsonl
+in the state dir, the probe's `standup` section, and imbuuid-mem
+kind `standup` via mem-add when the surface is discoverable — a
+missing mem never blocks the statement.
+
+Usage: hexapex-standup fire [trigger] | latest
+Exit 0 on handled paths.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hexapex_common import PLUGIN_DIR, STATE_DIR, content_facts  # noqa: E402
+
+STANDUP_PATH = os.path.join(STATE_DIR, "standup.json")
+LOG_PATH = os.path.join(STATE_DIR, "standup-log.jsonl")
+PLUGIN_ID = "somacomarchy.hexapex"
+
+
+def manifest_version():
+    try:
+        with open(os.path.join(PLUGIN_DIR, "manifest.json")) as fh:
+            return json.load(fh).get("version")
+    except Exception:
+        return None
+
+
+def current_state():
+    try:
+        facts = content_facts()
+        content = facts["sha256"]
+        count = facts["elements"]
+    except Exception:
+        content, count = None, None
+    return {"content": content, "elements": count,
+            "version": manifest_version()}
+
+
+def verdict(prior, current):
+    if prior is None:
+        return "unknown"
+    if current is None:
+        return "lost"
+    return "restored" if prior == current else "changed"
+
+
+def mem_add():
+    """Discover mem-add the fleet way: env, sibling plugin, PATH."""
+    for key in ("IMBUUID_MEM_ADD",):
+        val = os.environ.get(key)
+        if val and os.path.isfile(val):
+            return val
+    sibling = os.path.expanduser(
+        "~/.config/omarchy/plugins/somacomarchy.imbuuid-mem/bin/mem-add")
+    if os.path.isfile(sibling):
+        return sibling
+    return shutil.which("mem-add")
+
+
+def land_in_mem(statement):
+    add = mem_add()
+    if not add:
+        return None
+    try:
+        out = subprocess.run(
+            [add, "--kind", "standup", "--source", PLUGIN_ID,
+             "--summary", statement["summary"],
+             "--body", json.dumps(statement)],
+            capture_output=True, text=True, timeout=20)
+        text = (out.stdout or "").strip()
+        for token in text.replace(",", " ").split():
+            if len(token) >= 8 and all(c in "0123456789abcdef-" for c in token):
+                return token
+        return "landed" if out.returncode == 0 else None
+    except Exception:
+        return None
+
+
+def fire(trigger="launch"):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    prior = None
+    try:
+        with open(STANDUP_PATH) as fh:
+            prior = json.load(fh).get("post_state")
+    except Exception:
+        prior = None
+    post = current_state()
+    checks, unknowns = [], []
+    for element in ("content", "elements", "version"):
+        p = (prior or {}).get(element)
+        c = post.get(element)
+        v = verdict(p, c)
+        if v == "unknown":
+            unknowns.append(element)
+        checks.append({"element": element, "prior": p,
+                       "current": c, "verdict": v})
+    stamp = datetime.now(timezone.utc).astimezone().isoformat()
+    parts = [f"{c['element']} {c['verdict']}" for c in checks]
+    summary = (f"standup {PLUGIN_ID} {post.get('version')} · {trigger} · "
+               + ", ".join(parts)
+               + f" · unknowns: {', '.join(unknowns) if unknowns else 'none'}")
+    statement = {
+        "schema": "somacomarchy.standup/1",
+        "plugin": PLUGIN_ID,
+        "version": post.get("version"),
+        "fired_at": stamp,
+        "trigger": trigger,
+        "prior_state": prior,
+        "post_state": post,
+        "checks": checks,
+        "unknowns": unknowns,
+        "mem_record": None,
+        "summary": summary[:160],
+    }
+    statement["mem_record"] = land_in_mem(statement)
+    tmp = STANDUP_PATH + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(statement, fh, indent=1, sort_keys=True)
+    os.replace(tmp, STANDUP_PATH)
+    with open(LOG_PATH, "a") as fh:
+        fh.write(json.dumps(statement, sort_keys=True) + "\n")
+    return statement
+
+
+def latest():
+    try:
+        with open(STANDUP_PATH) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "latest"
+    if cmd == "fire":
+        trigger = argv[2] if len(argv) > 2 else "launch"
+        print(json.dumps(fire(trigger)))
+    else:
+        stmt = latest()
+        print(json.dumps(stmt if stmt is not None else
+                         {"standup": None,
+                          "reason": "no statement has fired yet"}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# Ghost Catalog: SOM-DOC-11163 | somacomarchy.hexapex | SoMaCoSF
+"""somacomarchy.hexapex update check, per the fleet UPDATE
+contract (SOM-DOC-11016): print exactly one typed JSON object,
+exit 0 on every handled path.
+
+Primary source: the published manifest in this plugin's repo
+(raw fetch). Fallback, used only when the primary yields
+nothing: the installed checkout's own remote HEAD pin against
+the local HEAD pin via git ls-remote — equal pins are current;
+differing pins are `unknown` with the contract's ancestry
+reason (pins order by ancestry only, and checking ancestry
+needs a fetch the check verb does not perform).
+
+Versions compare as versions (numeric dotted compare). The
+upstream manifest URL can be overridden for testing:
+HEXAPEX_PLUGIN_RAW_URL.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hexapex_common import PLUGIN_DIR, compare_versions  # noqa: E402
+
+PLUGIN_ID = "somacomarchy.hexapex"
+REPO = "SoMaCoSF/somacomarchy-hexapex"
+RAW_URL = os.environ.get(
+    "HEXAPEX_PLUGIN_RAW_URL",
+    f"https://raw.githubusercontent.com/{REPO}/main/manifest.json")
+
+
+def local_version():
+    try:
+        with open(os.path.join(PLUGIN_DIR, "manifest.json")) as fh:
+            return json.load(fh).get("version") or ""
+    except Exception:
+        return ""
+
+
+def fetch_upstream_version():
+    req = urllib.request.Request(RAW_URL, headers={"User-Agent": "hexapex-update-check"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8")).get("version") or ""
+
+
+def pin_fallback(current):
+    """Returns a component dict, or None if the fallback cannot run."""
+    try:
+        local = subprocess.run(["git", "-C", PLUGIN_DIR, "rev-parse", "HEAD"],
+                               capture_output=True, text=True, timeout=15)
+        remote = subprocess.run(["git", "-C", PLUGIN_DIR, "ls-remote", "origin", "HEAD"],
+                                capture_output=True, text=True, timeout=30)
+        lp = (local.stdout or "").strip()
+        rp = (remote.stdout or "").split()[0] if (remote.stdout or "").split() else ""
+        if not lp or not rp:
+            return None
+        comp = {"name": "plugin",
+                "current": {"version": current, "pin": lp},
+                "upstream": {"version": None, "pin": rp,
+                             "source": "ls-remote", "graded": "fallback"},
+                "checked": True, "state": "unknown", "reason": None}
+        if lp == rp:
+            comp["state"] = "current"
+        else:
+            comp["reason"] = ("pins differ and ancestry cannot be "
+                              "checked without fetching")
+        return comp
+    except Exception:
+        return None
+
+
+def main():
+    current = local_version()
+    comp = {"name": "plugin",
+            "current": {"version": current, "pin": None},
+            "upstream": {"version": None, "pin": None,
+                         "source": "manifest", "graded": "primary"},
+            "checked": False, "state": "unknown", "reason": None}
+    try:
+        upstream = fetch_upstream_version()
+        comp["upstream"]["version"] = upstream
+        comp["checked"] = True
+        comp["state"] = compare_versions(current, upstream)
+    except Exception as exc:
+        fallback = pin_fallback(current)
+        if fallback is not None:
+            comp = fallback
+        else:
+            comp["reason"] = f"upstream unreachable: {exc}"
+    print(json.dumps({
+        "contract": 1,
+        "pluginId": PLUGIN_ID,
+        "checkedAt": datetime.now(timezone.utc).astimezone().isoformat(),
+        "state": comp["state"],
+        "components": [comp],
+    }))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

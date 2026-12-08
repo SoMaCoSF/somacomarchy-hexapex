@@ -1,0 +1,100 @@
+#!/bin/bash
+# Ghost Catalog: SOM-DOC-11163 | somacomarchy.hexapex | SoMaCoSF
+# somacomarchy.hexapex update apply, per the fleet UPDATE
+# contract (SOM-DOC-11016). The panel's Update button does all of
+# it — no terminal steps:
+#
+#   1. snapshot  copy the installed plugin dir into the state
+#      dir's backups/ — NEVER inside ~/.config/omarchy/plugins
+#      (a backup there is a second manifest with the same id and
+#      breaks `omarchy plugin add`; device receipt 2026-12-02).
+#   2. fetch     `git pull --ff-only` — the box install is a git
+#      checkout of SoMaCoSF/somacomarchy-hexapex, so the pull is
+#      the fleet's own update path. Content edits ride the same
+#      pull: the contract file is in the repo.
+#   3. install   no installer step exists; the pulled tree is
+#      the whole product. (Named, not skipped silently.)
+#   4. restart   none required: the probe reads the contract
+#      from disk on every run, so the next summon renders the
+#      new records. A standup fires here instead, so the change
+#      is stated in the fleet's own grammar.
+#   5. verdict   exactly one "verdict: ..." line, printed last.
+#
+# Full log at logs/plugin-update.log under the state dir. Exit 0
+# on every handled path. Refuses to run concurrently with itself.
+
+set -u
+
+plugin_id="somacomarchy.hexapex"
+plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/somacomarchy-hexapex"
+log_dir="$state_dir/logs"
+log_file="$log_dir/plugin-update.log"
+run_pid_file="$state_dir/plugin-update.pid"
+
+mkdir -p "$log_dir"
+
+verdict() { echo "verdict: $1"; }
+log_line() { echo "$(date -Is) $1" >> "$log_file"; }
+version_of() {
+  python3 -c "import json;print(json.load(open('$plugin_dir/manifest.json')).get('version',''))" 2>/dev/null || echo ''
+}
+
+if [[ -f "$run_pid_file" ]]; then
+  old_pid="$(cat "$run_pid_file" 2>/dev/null || echo '')"
+  if [[ -n "$old_pid" ]] && kill -0 "$old_pid" 2>/dev/null; then
+    verdict "failed at step guard: another apply is already running (pid $old_pid)"
+    exit 0
+  fi
+fi
+echo $$ > "$run_pid_file"
+trap 'rm -f "$run_pid_file"' EXIT
+
+from_version="$(version_of)"
+log_line "apply start: installed $from_version at $plugin_dir"
+
+# --- step 1: snapshot ---------------------------------------------------
+stamp="$(date +%Y%m%d-%H%M%S)"
+backup_dir="$state_dir/backups/$stamp"
+mkdir -p "$backup_dir"
+if ! cp -a "$plugin_dir" "$backup_dir/plugin"; then
+  verdict "failed at step snapshot: could not copy $plugin_dir to $backup_dir"
+  log_line "apply failed at snapshot"
+  exit 0
+fi
+echo "snapshot: $backup_dir/plugin"
+log_line "snapshot: $backup_dir/plugin"
+
+# --- step 2: fetch --------------------------------------------------------
+if [[ -d "$plugin_dir/.git" ]] && git -C "$plugin_dir" remote get-url origin >/dev/null 2>&1; then
+  if git -C "$plugin_dir" pull --ff-only >>"$log_file" 2>&1; then
+    echo "fetch: git pull --ff-only"
+    log_line "fetch: git pull --ff-only ok"
+  else
+    verdict "failed at step fetch: git pull --ff-only failed (see $log_file)"
+    log_line "apply failed at fetch"
+    exit 0
+  fi
+else
+  verdict "failed at step fetch: $plugin_dir is not a git checkout with an origin"
+  log_line "apply failed at fetch: not a git checkout"
+  exit 0
+fi
+
+# --- step 3: install (named; no step exists) ------------------------------
+echo "install: none — the pulled tree is the whole product"
+log_line "install: none"
+
+# --- step 4: standup (the restart statement) -------------------------------
+to_version="$(version_of)"
+if "$plugin_dir/bin/hexapex-standup" fire update >>"$log_file" 2>&1; then
+  echo "standup: fired (trigger=update)"
+  log_line "standup fired after update"
+else
+  echo "standup: failed to fire (see $log_file) — the update itself stands"
+  log_line "standup failed after update"
+fi
+
+log_line "apply done: $from_version -> $to_version"
+verdict "updated $plugin_id: $from_version -> $to_version (content rides the same pull)"
+exit 0
