@@ -121,6 +121,32 @@ class TestVerbs(FixtureHome):
         self.assertEqual(obj["state"], "current")
         self.assertTrue(obj["components"][0]["checked"])
 
+    def test_update_check_content_drift_is_available(self):
+        # same version upstream, different contract records:
+        # this plugin's release IS its content -> available.
+        import shutil
+        fixture = os.path.join(self.tmp, "upstream")
+        os.makedirs(os.path.join(fixture, "content"))
+        shutil.copy(os.path.join(ROOT, "manifest.json"),
+                    os.path.join(fixture, "manifest.json"))
+        data, _raw = hc.load_content()
+        mutated = json.loads(json.dumps(data))
+        for el in mutated["elements"]:
+            if el["id"] == "rex":
+                el["gloss"] = el["gloss"].replace("terminal", "session")
+        with open(os.path.join(fixture, "content",
+                               "hexapex-content.json"), "w") as fh:
+            json.dump(mutated, fh)
+        url = "file://" + os.path.join(fixture, "manifest.json")
+        out = run_verb("hexapex-update-check",
+                       env_extra={**self.env,
+                                  "HEXAPEX_PLUGIN_RAW_URL": url})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        obj = json.loads(out.stdout)
+        self.assertEqual(obj["state"], "available")
+        self.assertIn("content records changed",
+                      obj["components"][0]["reason"])
+
     def test_update_check_unreachable_is_unknown_not_crash(self):
         out = run_verb(
             "hexapex-update-check",
