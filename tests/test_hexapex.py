@@ -148,11 +148,24 @@ class TestVerbs(FixtureHome):
                       obj["components"][0]["reason"])
 
     def test_update_check_unreachable_is_unknown_not_crash(self):
-        out = run_verb(
-            "hexapex-update-check",
-            env_extra={**self.env,
-                       "HEXAPEX_PLUGIN_RAW_URL":
-                       "file:///nonexistent/manifest.json"})
+        # run from a git-less copy of the tree: the primary
+        # fetch fails AND the pin fallback cannot run, so the
+        # honest state is unknown with the reason stated.
+        import shutil
+        tree = os.path.join(self.tmp, "nogit")
+        shutil.copytree(os.path.join(ROOT, "bin"),
+                        os.path.join(tree, "bin"))
+        shutil.copy(os.path.join(ROOT, "manifest.json"),
+                    os.path.join(tree, "manifest.json"))
+        shutil.copytree(os.path.join(ROOT, "content"),
+                        os.path.join(tree, "content"))
+        env = dict(os.environ)
+        env.update({**self.env,
+                    "HEXAPEX_PLUGIN_RAW_URL":
+                    "file:///nonexistent/manifest.json"})
+        out = subprocess.run(
+            [os.path.join(tree, "bin", "hexapex-update-check")],
+            capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         obj = json.loads(out.stdout)
         self.assertEqual(obj["state"], "unknown")
